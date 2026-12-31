@@ -16,11 +16,12 @@
 | Android 手機 | arm64-v8a、armeabi-v7a、x86_64、universal | 已簽署 APK |
 | Android TV | arm64-v8a、armeabi-v7a、x86_64、universal | 已簽署 APK |
 | Windows | x86_64、ARM64 | ZIP |
-| macOS | Apple Silicon、Intel | DMG／ZIP |
+| macOS | Apple Silicon | DMG |
+| macOS（僅 v6.4.1 及更早版本） | Intel | ZIP |
 | Linux | x86_64 | AppImage |
 | iOS／iPadOS | ARM64 | 未簽署 IPA |
 
-桌面產物沒有開發者憑證簽署或公證。iOS IPA 需要使用自己的 Apple 憑證另行簽署。
+上游自 v6.5.0 起移除 macOS Intel 支援，因此新版本不再提供 Intel 套件。桌面產物沒有開發者憑證簽署或公證。iOS IPA 需要使用自己的 Apple 憑證另行簽署。
 
 iOS Kotlin/Native linking 的記憶體需求明顯高於其他平台。Workflow 會使用上游的高記憶體 JVM 設定並自動重試；若 GitHub 標準 macOS runner 仍無法完成，iOS 會標記為實驗性失敗，Android 簽章與其他平台 Release 仍會繼續。
 
@@ -28,7 +29,7 @@ iOS Kotlin/Native linking 的記憶體需求明顯高於其他平台。Workflow 
 
 Workflow 每 6 小時檢查一次 Animeko 最新穩定版。若本儲存庫尚未建立對應的 `vX.Y.Z-noad` Release，便會自動建構所有平台、簽署 Android APK，並建立 GitHub Release；已有相同版本時會略過，避免重複建構。
 
-開始平台建構前，先用一個共用 `preflight` 工作執行離線測試及上游相容性檢查。若目標函式的功能結構改變，只會在這個小工作停止，所有平台建構均略過，不發布缺少修改的套件。
+開始平台建構前，先用一個共用 `preflight` 工作執行離線測試及上游相容性檢查，並從該上游版本的設定讀取 JBR、Android SDK 版本與支援平台。若目標函式的功能結構改變，只會在這個小工作停止，所有平台建構均略過，不發布缺少修改的套件。
 
 修改 `noad.patch`、workflow 或 `scripts/` 建構工具並推送至 `noad-ci` 時，也會自動建構尚未發佈的目前上游版本。
 
@@ -70,7 +71,7 @@ Android 正式簽章：
 
 ## 本機建構 Android 手機 Debug APK
 
-準備 JBR 21（含 JCEF）、Android SDK platform 37.0 與 build-tools 36.0.0，取得 Animeko 原始碼後套用補丁：
+準備 JBR 25（含 JCEF）、Android SDK platform 37.1 與 build-tools 36.0.0（v6.4.1 及更早版本使用 JBR 21 與 platform 37.0），取得 Animeko 原始碼後套用補丁：
 
 ```powershell
 python C:\path\animeko-ads-clean\scripts\patch_source.py C:\path\animeko
@@ -97,7 +98,7 @@ APK 位於 `app/android/build/outputs/apk/default/debug/`。不要使用 `assemb
 
 - 未設定 `DANDANPLAY_APP_ID` 與 `DANDANPLAY_APP_SECRET` 時，Actions 產物無法使用彈彈play彈幕來源。
 - Firebase 預設停用。
-- 修改器已驗證 Animeko `v6.2.0`／`v6.3.0`。上游若改變目標函式的功能結構，仍需適配；檢查會在全平台建構前停止。`noad.patch` 保留作為舊版參考，正式建构使用修改器。
+- 修改器的相容檢查已通過 Animeko `v6.2.0` 至 `v6.5.1`。上游若改變目標函式的功能結構，仍需適配；檢查會在全平台建構前停止。`noad.patch` 保留作為舊版參考，正式建构使用修改器。
 - 各平台仍需實機驗證。完整設計與維護紀錄請見 [`PROJECT.md`](PROJECT.md)。
 
 ## 授權

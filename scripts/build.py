@@ -16,6 +16,17 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / 'src'
 OUT = ROOT / 'dist'
+TARGETS = [
+    {'target': 'android', 'runner': 'ubuntu-24.04', 'jbr': 'linux-x64', 'experimental': False},
+    {'target': 'windows-x86_64', 'runner': 'windows-2025', 'jbr': 'windows-x64', 'experimental': False},
+    {'target': 'windows-aarch64', 'runner': 'windows-11-arm', 'jbr': 'windows-aarch64', 'experimental': False},
+    {'target': 'macos-aarch64', 'runner': 'macos-15', 'jbr': 'osx-aarch64', 'experimental': False},
+    {'target': 'macos-x86_64', 'runner': 'macos-15-intel', 'jbr': 'osx-x64', 'experimental': False},
+    {'target': 'linux-x86_64', 'runner': 'ubuntu-24.04', 'jbr': 'linux-x64', 'experimental': False},
+    {'target': 'ios', 'runner': 'macos-15', 'jbr': 'osx-aarch64', 'experimental': True},
+]
+
+
 def run(*args, cwd=None, **kwargs):
     return subprocess.run(list(args), cwd=cwd or SRC, check=True, **kwargs)
 
@@ -39,6 +50,42 @@ def property_value(value):
     units = value.encode('utf-16-be')
     return ''.join(chr(n) if 32 <= n < 127 else '\\u%04x' % n
                    for n in (int.from_bytes(units[i:i+2], 'big') for i in range(0, len(units), 2)))
+
+
+def upstream_properties():
+    lines = (SRC / 'gradle.properties').read_text(encoding='utf-8').splitlines()
+    return {k.strip(): v.strip() for k, v in
+            (line.split('=', 1) for line in lines if '=' in line and not line.lstrip().startswith('#'))}
+
+
+def jbr_release():
+    """Return the (version, build) of the JBR that the upstream tag pins in its own CI."""
+    workflow = (SRC / '.github/workflows/build.yml').read_text(encoding='utf-8')
+    found = set(re.findall(r'jbrsdk_jcef-(\d+(?:\.\d+)*)-[a-z0-9]+-[a-z0-9]+-(b\d+(?:\.\d+)*)\.tar\.gz', workflow))
+    if len(found) != 1:
+        raise RuntimeError(f'Expected one upstream JBR release, found {sorted(found)}')
+    version, build_number = found.pop()
+    required = upstream_properties().get('jvm.toolchain.version')
+    if version.split('.')[0] != required:
+        raise RuntimeError(f'Upstream JBR {version} does not match jvm.toolchain.version {required}')
+    return version, build_number
+
+
+def android_platform():
+    # Platform packages carry a minor version from API 37 onwards.
+    props = upstream_properties()
+    return f"android-{int(props['android.compile.sdk'])}.{int(props.get('android.compile.sdk.minor', 0))}"
+
+
+def plan():
+    """Resolve toolchain and targets from the upstream tag before starting platform runners."""
+    version, build_number = jbr_release()
+    desktop = (SRC / 'app/desktop/build.gradle.kts').read_text(encoding='utf-8')
+    # Upstream removed the Intel macOS natives in v6.5.0; older tags still support it.
+    targets = [t for t in TARGETS if t['target'] != 'macos-x86_64' or '"macos-x64" ->' in desktop]
+    output('matrix', json.dumps({'include': targets}))
+    output('android_platform', android_platform())
+    print(f"JBR {version}-{build_number}, {android_platform()}, targets: {', '.join(t['target'] for t in targets)}")
 
 
 def prepare():
@@ -116,7 +163,8 @@ def jbr():
     platform = os.environ['JBR_PLATFORM']
     if platform not in ['linux-x64', 'windows-x64', 'windows-aarch64', 'osx-x64', 'osx-aarch64']:
         raise RuntimeError('Unsupported JBR platform')
-    name = f'jbrsdk_jcef-21.0.11-{platform}-b1163.116.tar.gz'
+    version, build_number = jbr_release()
+    name = f'jbrsdk_jcef-{version}-{platform}-{build_number}.tar.gz'
     url = 'https://cache-redirector.jetbrains.com/intellij-jbr/' + name
     archive = Path(os.environ['RUNNER_TEMP']) / name
     urllib.request.urlretrieve(url, archive)
@@ -238,5 +286,5 @@ def collect():
 
 
 if __name__ == '__main__':
-    {'prepare': prepare, 'jbr': jbr, 'build': build, 'collect': collect}[sys.argv[1]]()
+    {'plan': plan, 'prepare': prepare, 'jbr': jbr, 'build': build, 'collect': collect}[sys.argv[1]]()
 

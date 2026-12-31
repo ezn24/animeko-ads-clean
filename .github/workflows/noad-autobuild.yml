@@ -63,6 +63,9 @@ jobs:
     if: needs.resolve.outputs.should_build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      android_platform: ${{ steps.plan.outputs.android_platform }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -77,6 +80,9 @@ jobs:
         run: python -m unittest discover -s scripts -p 'test_*.py'
       - name: Check upstream compatibility once before starting runners
         run: python scripts/patch_source.py src --check
+      - name: Resolve toolchain and supported targets from upstream
+        id: plan
+        run: python scripts/build.py plan
 
   build:
     needs: [resolve, preflight]
@@ -86,15 +92,7 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - {target: android, runner: ubuntu-24.04, jbr: linux-x64, experimental: false}
-          - {target: windows-x86_64, runner: windows-2025, jbr: windows-x64, experimental: false}
-          - {target: windows-aarch64, runner: windows-11-arm, jbr: windows-aarch64, experimental: false}
-          - {target: macos-aarch64, runner: macos-15, jbr: osx-aarch64, experimental: false}
-          - {target: macos-x86_64, runner: macos-15-intel, jbr: osx-x64, experimental: false}
-          - {target: linux-x86_64, runner: ubuntu-24.04, jbr: linux-x64, experimental: false}
-          - {target: ios, runner: macos-15, jbr: osx-aarch64, experimental: true}
+      matrix: ${{ fromJSON(needs.preflight.outputs.matrix) }}
     continue-on-error: ${{ matrix.experimental }}
     env:
       UPSTREAM_TAG: ${{ needs.resolve.outputs.tag }}
@@ -118,11 +116,11 @@ jobs:
           DANDANPLAY_APP_ID: ${{ secrets.DANDANPLAY_APP_ID }}
           DANDANPLAY_APP_SECRET: ${{ secrets.DANDANPLAY_APP_SECRET }}
         run: python scripts/build.py prepare
-      - name: Install verified JBR 21 with JCEF
+      - name: Install verified JBR with JCEF
         run: python scripts/build.py jbr
       - uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools platforms;android-37.0 build-tools;36.0.0'
+          packages: 'platform-tools platforms;${{ needs.preflight.outputs.android_platform }} build-tools;36.0.0'
       - name: Install Linux packaging dependencies
         if: matrix.target == 'linux-x86_64'
         run: sudo apt-get update && sudo apt-get install -y patchelf libfuse2t64
@@ -196,7 +194,7 @@ jobs:
           retention-days: 14
 
   publish:
-    needs: [resolve, build, sign-android]
+    needs: [resolve, preflight, build, sign-android]
     if: needs.resolve.outputs.should_publish == 'true'
     runs-on: ubuntu-24.04
     permissions:
@@ -219,6 +217,7 @@ jobs:
           name: noad-macos-aarch64
           path: release-assets
       - uses: actions/download-artifact@v4
+        if: contains(needs.preflight.outputs.matrix, 'macos-x86_64')
         with:
           name: noad-macos-x86_64
           path: release-assets

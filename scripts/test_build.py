@@ -24,6 +24,51 @@ class BuildTests(unittest.TestCase):
                          r'\ C\:\\test\na\=b\:\u6e2c\u8a66')
         self.assertEqual(build.property_value('é'), r'\u00e9')
 
+    def make_upstream(self, root, jbr, sdk, intel):
+        for folder in ['.github/workflows', 'app/desktop']:
+            (root / folder).mkdir(parents=True)
+        version, number = jbr
+        (root/'.github/workflows/build.yml').write_text('\n'.join(
+            f'https://example.test/jbrsdk_jcef-{version}-{p}-{number}.tar.gz{suffix}'
+            for p in ['linux-x64', 'windows-aarch64', 'osx-aarch64'] for suffix in ['', '.checksum']))
+        (root/'gradle.properties').write_text(
+            f'# comment=ignored\n{sdk}\njvm.toolchain.version={version.split(".")[0]}\n')
+        (root/'app/desktop/build.gradle.kts').write_text('"macos-x64" -> runtimeOnly(x)' if intel else '')
+
+    def test_plan_follows_upstream_toolchain_and_targets(self):
+        cases = [
+            (('21.0.11', 'b1163.116'), 'android.compile.sdk=37', True, 'android-37.0'),
+            (('25.0.5.1', 'b635.117'), 'android.compile.sdk=37\nandroid.compile.sdk.minor=1', False, 'android-37.1'),
+        ]
+        for jbr, sdk, intel, platform in cases:
+            with self.subTest(jbr=jbr), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                self.make_upstream(root, jbr, sdk, intel)
+                with patch.object(build, 'SRC', root), \
+                        patch.dict(os.environ, {'GITHUB_OUTPUT': str(root/'output')}):
+                    self.assertEqual(build.jbr_release(), jbr)
+                    build.plan()
+                outputs = dict(line.split('=', 1) for line in (root/'output').read_text().splitlines())
+                targets = [t['target'] for t in json.loads(outputs['matrix'])['include']]
+                self.assertEqual(outputs['android_platform'], platform)
+                self.assertEqual('macos-x86_64' in targets, intel)
+                self.assertEqual(len(targets), 7 if intel else 6)
+
+    def test_ambiguous_or_mismatched_jbr_fails(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_upstream(root, ('25.0.5.1', 'b635.117'), 'android.compile.sdk=37', False)
+            with patch.object(build, 'SRC', root):
+                workflow = root/'.github/workflows/build.yml'
+                original = workflow.read_text()
+                workflow.write_text(original + '\njbrsdk_jcef-21.0.11-linux-x64-b1.1.tar.gz')
+                with self.assertRaisesRegex(RuntimeError, 'Expected one upstream JBR'):
+                    build.jbr_release()
+                workflow.write_text(original)
+                (root/'gradle.properties').write_text('jvm.toolchain.version=26\n')
+                with self.assertRaisesRegex(RuntimeError, 'does not match'):
+                    build.jbr_release()
+
     def test_gradle_retry_recovers_from_transient_failure(self):
         failure = build.subprocess.CalledProcessError(1, ['./gradlew', ':task'])
         with patch.object(build, 'gradle', side_effect=[failure, None]) as gradle:
